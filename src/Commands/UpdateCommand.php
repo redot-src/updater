@@ -20,6 +20,7 @@ class UpdateCommand extends BaseCommand
     protected $signature = '
         redot:update
         {--commit= : Update to a specific commit hash}
+        {--branch= : Update to the latest commit on another scaffold branch}
         {--dry : Preview the merge plan without modifying any files}
     ';
 
@@ -48,6 +49,11 @@ class UpdateCommand extends BaseCommand
      * The resolved commit being applied by this update.
      */
     protected string $commit;
+
+    /**
+     * The scaffold branch the project follows after this update.
+     */
+    protected string $branch;
 
     /**
      * Pending file writes: relative path => absolute path inside the staging dir.
@@ -121,8 +127,16 @@ class UpdateCommand extends BaseCommand
             return 1;
         }
 
+        $this->branch = $this->option('branch') ?? $this->version['branch'];
+
+        if ($this->resolveCommit("refs/heads/$this->branch") === null) {
+            error("The branch $this->branch could not be found.");
+
+            return 1;
+        }
+
         $base = $this->resolveCommit($this->version['commit']);
-        $target = $this->option('commit') ?? $this->version['branch'];
+        $target = $this->option('commit') ?? $this->branch;
         $commit = $this->resolveCommit($target);
 
         if ($base === null || $commit === null) {
@@ -175,7 +189,7 @@ class UpdateCommand extends BaseCommand
             default: false,
         );
 
-        if ($bump && $this->call('redot:bump', ['--commit' => $this->commit]) !== 0) {
+        if ($bump && $this->call('redot:bump', ['--commit' => $this->commit, '--branch' => $this->branch]) !== 0) {
             return 1;
         }
 

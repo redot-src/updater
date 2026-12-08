@@ -14,8 +14,7 @@ class BumpCommand extends BaseCommand
     protected $signature = '
         redot:bump
         {--commit= : Bump to a specific commit hash}
-        {--stable : Bump to the latest stable release}
-        {--beta : Bump to the latest beta release}
+        {--branch= : Follow another scaffold branch}
     ';
 
     /**
@@ -28,26 +27,23 @@ class BumpCommand extends BaseCommand
      */
     public function handle(): int
     {
-        if ($this->option('stable') && $this->option('beta')) {
-            error('The --stable and --beta options cannot be used together.');
-
-            return 1;
-        }
-
-        $branch = match (true) {
-            (bool) $this->option('beta') => static::$betaBranch,
-            (bool) $this->option('stable') => static::$stableBranch,
-            default => $this->version['branch'] ?? static::$stableBranch,
-        };
+        $branch = $this->option('branch') ?? $this->version['branch'] ?? static::$defaultBranch;
 
         if (! spin(fn () => $this->fetchRepository(), 'Fetching ' . static::$repository . '...')) {
             return 1;
         }
 
-        $commit = $this->resolveCommit($this->option('commit') ?? $branch);
+        if ($this->resolveCommit("refs/heads/$branch") === null) {
+            error("The branch $branch could not be found.");
+
+            return 1;
+        }
+
+        $target = $this->option('commit') ?? $branch;
+        $commit = $this->resolveCommit($target);
 
         if ($commit === null) {
-            error('The requested commit could not be found.');
+            error("The commit $target could not be found.");
 
             return 1;
         }

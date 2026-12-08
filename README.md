@@ -62,8 +62,7 @@ To use another repository or branch names, set them from a service provider's `b
 use Redot\Updater\Commands\BaseCommand;
 
 BaseCommand::$repository = 'your-org/dashboard';
-BaseCommand::$stableBranch = 'main';
-BaseCommand::$betaBranch = 'next';
+BaseCommand::$defaultBranch = 'main';
 ```
 
 ### 1. Preview Changes
@@ -94,6 +93,12 @@ php artisan redot:update --commit=abc1234 --dry
 ```
 
 The base remains your project's recorded scaffold commit; the incoming snapshot and file diff use the requested commit.
+
+To move the project to another scaffold branch, pass `--branch`. The update merges that branch's latest commit (or the `--commit` you give), and the bump records the new branch:
+
+```bash
+php artisan redot:update --branch=next
+```
 
 When the merge is done, the command offers to bump `.redot/version.json` to the merged commit.
 
@@ -154,12 +159,11 @@ Update the project's recorded scaffold version in `.redot/version.json` without 
 
 ```bash
 php artisan redot:bump
-php artisan redot:bump --stable
-php artisan redot:bump --beta
 php artisan redot:bump --commit=abc1234
+php artisan redot:bump --branch=next
 ```
 
-By default, this uses the latest commit on the project's current branch (`master` when none is recorded yet). `--stable` switches the project to `master` and `--beta` to `dev`; the two cannot be used together. Use `--commit` to select a specific scaffold commit; abbreviated hashes are resolved to the full commit hash. A supplied commit takes precedence over the branch's latest commit, while `--stable` or `--beta` still sets the branch that later updates follow.
+By default, this uses the latest commit on the project's recorded branch (`master` when none is recorded yet). Use `--commit` to select a specific scaffold commit; abbreviated hashes are resolved to the full commit hash. Use `--branch` to record another branch to follow; without `--commit`, the project is bumped to that branch's latest commit. Bumping only records the version: to bring in another branch's changes, run `redot:update --branch` instead.
 
 ## Limitations
 

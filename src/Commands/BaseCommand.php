@@ -18,14 +18,9 @@ abstract class BaseCommand extends Command
     public static string $repository = 'redot-src/dashboard';
 
     /**
-     * The branch holding stable releases.
+     * The branch a project follows until it records its own.
      */
-    public static string $stableBranch = 'master';
-
-    /**
-     * The branch holding beta releases.
-     */
-    public static string $betaBranch = 'dev';
+    public static string $defaultBranch = 'master';
 
     /**
      * The base path for the updater files.
