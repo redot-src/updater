@@ -12,8 +12,6 @@ class UpdaterServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->commands([
-            Commands\LoginCommand::class,
-            Commands\LogoutCommand::class,
             Commands\DiffCommand::class,
             Commands\BumpCommand::class,
             Commands\UpdateCommand::class,

@@ -2,16 +2,17 @@
 
 🚨 **Experimental Package** - This package is currently in experimental status. Use with caution in production environments.
 
-A Laravel package that provides seamless integration with [Redot.dev](https://redot.dev) dashboard scaffold. Keep your Redot-based Laravel project up to date with the latest scaffold improvements and features.
+A Laravel package that keeps a project built on the Redot dashboard scaffold up to date with the latest scaffold improvements and features.
 
 ## About
 
-Redot Updater is a command-line tool designed to help you maintain and update your Redot dashboard scaffold. It connects to the Redot platform to sync the latest updates, preview changes, and manage your project's evolution over time.
+Redot Updater is a command-line tool designed to help you maintain and update your Redot dashboard scaffold. It fetches the scaffold from its GitHub repository ([redot-src/dashboard](https://github.com/redot-src/dashboard)) with `git`, merges the latest changes into your project, and records which scaffold commit your project is based on.
 
 ## Requirements
 
 - PHP ^8.1
-- Laravel ^10.0|^11.0|^12.0
+- Laravel ^10.0|^11.0|^12.0|^13.0
+- `git` on your `PATH`, signed in to a GitHub account that can read the scaffold repository
 
 ## Installation
 
@@ -25,37 +26,57 @@ The package will automatically register its service provider via Laravel's packa
 
 ## Usage
 
-The package provides five main commands to manage your Redot dashboard:
+The package provides three commands to manage your Redot dashboard.
 
-### 1. Login to Redot
+### Scaffold version
 
-Authenticate using your Redot access token and select a project:
+The scaffold commit your project is based on, and the branch it follows, are recorded in `.redot/version.json`:
 
-```bash
-php artisan redot:login
+```json
+{
+    "branch": "master",
+    "commit": "a585dfc86b554f147469b974ac1c48821c657cd3"
+}
 ```
 
-This command prompts for your access token (with hidden input) and fetches your active projects. If you have one active project, it is selected automatically; if you have multiple, you are prompted to select one. The token is stored encrypted alongside the selected project slug for subsequent operations.
+Commit this file with your project: it is the merge base for every update. Keep `.redot/cache` (the local copy of the scaffold repository) and `.redot/tmp` (scratch files) out of git:
 
-### 2. Logout
-
-Clear your stored authentication credentials:
-
-```bash
-php artisan redot:logout
+```gitignore
+/.redot/cache
+/.redot/tmp
 ```
 
-### 3. Preview Changes
+To start tracking a project, record the scaffold commit it was created from:
 
-Generate a URL to preview the differences between your current project and the latest scaffold:
+```bash
+php artisan redot:bump --commit=abc1234
+```
+
+### Authentication
+
+The scaffold repository is private. The commands fetch `https://github.com/redot-src/dashboard.git` with your own `git` credentials (for example a credential helper, or `gh auth setup-git`), and never prompt for them: when they are missing, the fetch fails with git's error.
+
+To use another repository or branch names, set them from a service provider's `boot` method:
+
+```php
+use Redot\Updater\Commands\BaseCommand;
+
+BaseCommand::$repository = 'your-org/dashboard';
+BaseCommand::$stableBranch = 'main';
+BaseCommand::$betaBranch = 'next';
+```
+
+### 1. Preview Changes
+
+Generate a URL to preview the scaffold changes between your recorded commit and the latest commit on your branch:
 
 ```bash
 php artisan redot:diff
 ```
 
-This command outputs a URL that you can visit on [Redot.dev](https://redot.dev) to review the changes before applying them.
+This command outputs a GitHub compare URL that you can visit to review the changes before applying them.
 
-### 4. Update Project
+### 2. Update Project
 
 Update your project to the latest Redot scaffold:
 
@@ -63,7 +84,7 @@ Update your project to the latest Redot scaffold:
 php artisan redot:update
 ```
 
-This command performs a **git-style 3-way merge**. It downloads two scaffold snapshots — your current commit (the "base") and the latest (the "incoming") — compares them to find every file that changed, and merges each one against the version in your project using `git merge-file`. Files you have not touched update cleanly; files you have customized are merged with your changes preserved when possible.
+This command performs a **git-style 3-way merge**. It extracts two scaffold snapshots — your recorded commit (the "base") and the latest commit on your branch (the "incoming") — compares them to find every file that changed, and merges each one against the version in your project using `git merge-file`. Files you have not touched update cleanly; files you have customized are merged with your changes preserved when possible.
 
 To merge a specific scaffold commit instead of the latest version, pass `--commit` with a 7–40 character hexadecimal hash. This also works with `--dry`:
 
@@ -73,6 +94,8 @@ php artisan redot:update --commit=abc1234 --dry
 ```
 
 The base remains your project's recorded scaffold commit; the incoming snapshot and file diff use the requested commit.
+
+When the merge is done, the command offers to bump `.redot/version.json` to the merged commit.
 
 **Default behavior**
 
@@ -125,9 +148,9 @@ UpdateCommand::$ignore[] = '.env.example';      // add to the defaults
 UpdateCommand::$ignore = ['composer.lock'];      // or replace them
 ```
 
-### 5. Bump Project Version
+### 3. Bump Project Version
 
-Update the project's recorded scaffold version without modifying local files:
+Update the project's recorded scaffold version in `.redot/version.json` without modifying other files:
 
 ```bash
 php artisan redot:bump
@@ -136,11 +159,11 @@ php artisan redot:bump --beta
 php artisan redot:bump --commit=abc1234
 ```
 
-By default, this uses the latest commit on the project's current branch. Use `--commit` to select a specific scaffold commit using a 7–40 character hexadecimal hash. The API resolves abbreviated hashes to the full commit hash. A supplied commit takes precedence over `--stable` or `--beta`; those two release flags cannot be used together.
+By default, this uses the latest commit on the project's current branch (`master` when none is recorded yet). `--stable` switches the project to `master` and `--beta` to `dev`; the two cannot be used together. Use `--commit` to select a specific scaffold commit; abbreviated hashes are resolved to the full commit hash. A supplied commit takes precedence over the branch's latest commit, while `--stable` or `--beta` still sets the branch that later updates follow.
 
 ## Limitations
 
-⚠️ **Requires `git`**: The update command shells out to `git merge-file` for the 3-way merge, so the `git` binary must be on your `PATH`. Your project itself does not need to be a git repository — but if it is one, conflicts are additionally surfaced in your editor's Source Control view (see [Resolving conflicts in your editor](#4-update-project)).
+⚠️ **Requires `git`**: The commands fetch the scaffold and run the 3-way merge with `git`, so the `git` binary must be on your `PATH`. Your project itself does not need to be a git repository — but if it is one, conflicts are additionally surfaced in your editor's Source Control view (see [Resolving conflicts in your editor](#4-update-project)).
 
 ⚠️ **Binary files are not merged**: `git merge-file` only handles text. When a binary file changes upstream, the incoming version replaces your copy (logged as `binary`). Back up any binaries you have customized before updating.
 

@@ -2,40 +2,42 @@
 
 namespace Redot\Updater\Commands;
 
-use Composer\CaBundle\CaBundle;
 use Illuminate\Console\Command;
-use Illuminate\Http\Client\ConnectionException;
-use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Contracts\Process\ProcessResult;
 use Illuminate\Support\Facades\File;
-use Illuminate\Support\Facades\Http;
-use Symfony\Component\Console\Input\InputInterface;
-use Symfony\Component\Console\Output\OutputInterface;
+use Illuminate\Support\Facades\Process;
 use ZipArchive;
 
 use function Laravel\Prompts\error;
-use function Laravel\Prompts\warning;
 
 abstract class BaseCommand extends Command
 {
     /**
-     * The token for the Redot API.
+     * The GitHub repository of the dashboard scaffold.
      */
-    protected string $token = '';
+    public static string $repository = 'redot-src/dashboard';
 
     /**
-     * The current project identifier.
+     * The branch holding stable releases.
      */
-    protected string $project = '';
+    public static string $stableBranch = 'master';
 
     /**
-     * The base path for the updater configuration.
+     * The branch holding beta releases.
+     */
+    public static string $betaBranch = 'dev';
+
+    /**
+     * The base path for the updater files.
      */
     protected string $basePath;
 
     /**
-     * The base endpoint for the Redot API.
+     * The scaffold version this project is based on: its branch and commit.
+     *
+     * @var array{branch:string,commit:string}|null
      */
-    protected string $endpoint = 'https://redot.dev/api';
+    protected ?array $version = null;
 
     /**
      * Create a new command instance.
@@ -46,120 +48,92 @@ abstract class BaseCommand extends Command
 
         $this->basePath = base_path('.redot');
 
-        $this->loadCredentials();
+        $this->loadVersion();
     }
 
     /**
-     * Execute the command, turning TLS certificate failures into actionable
-     * guidance instead of a raw cURL stack trace.
+     * Load the recorded scaffold version.
      */
-    protected function execute(InputInterface $input, OutputInterface $output): int
+    protected function loadVersion(): void
     {
-        try {
-            return parent::execute($input, $output);
-        } catch (ConnectionException $e) {
-            if (! preg_match('/cURL error (60|77)\b/', $e->getMessage())) {
-                throw $e;
-            }
+        $file = $this->basePath . '/version.json';
 
-            $this->reportCertificateError($e);
-
-            return 1;
+        if (File::exists($file)) {
+            $this->version = json_decode(File::get($file), true);
         }
     }
 
     /**
-     * Explain a failed TLS certificate check and how to fix it.
+     * Record the scaffold version. The file is meant to be committed with the
+     * project so the version travels with the codebase.
      */
-    protected function reportCertificateError(ConnectionException $e): void
+    protected function saveVersion(string $branch, string $commit): void
     {
-        error('Could not verify the SSL certificate of the Redot server.');
-        $this->line($e->getMessage());
-        $this->newLine();
-
-        warning('This usually means a proxy, VPN or antivirus is inspecting HTTPS traffic with its own root certificate,');
-        warning('or the CA file configured in php.ini is missing or unreadable.');
-        $this->newLine();
-
-        $this->line('To fix it:');
-        $this->line('  1. Get your network\'s root certificate (ask your IT team, or export it from your antivirus) and');
-        $this->line('     append it to a CA bundle file, e.g. https://curl.se/ca/cacert.pem.');
-        $this->line('  2. Run `php --ini` to find your php.ini and set both options to that file:');
-        $this->line('       curl.cainfo = "C:\\php\\cacert.pem"');
-        $this->line('       openssl.cafile = "C:\\php\\cacert.pem"');
-        $this->line('  3. Re-run the command. Certificate verification protects your access token; do not disable it.');
-    }
-
-    /**
-     * Load the credentials from the Redot file.
-     */
-    protected function loadCredentials()
-    {
-        $file = $this->basePath . '/credentials.json';
-
-        if (! File::exists($file)) {
-            return;
-        }
-
-        $credentials = json_decode(File::get($file), true);
-
-        $this->token = decrypt($credentials['token']);
-        $this->project = $credentials['project'];
-    }
-
-    /**
-     * Save the credentials to the Redot file.
-     */
-    protected function saveCredentials()
-    {
-        $credentials = [
-            'token' => encrypt($this->token),
-            'project' => $this->project,
-        ];
+        $this->version = ['branch' => $branch, 'commit' => $commit];
 
         File::ensureDirectoryExists($this->basePath);
-        File::put($this->basePath . '/credentials.json', json_encode($credentials, JSON_PRETTY_PRINT));
+        File::put($this->basePath . '/version.json', json_encode($this->version, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
     }
 
     /**
-     * Remove the credentials from the Redot file.
+     * Fetch the scaffold branches into a local bare repository cache. git
+     * authenticates with the user's own credentials (credential helper or SSH),
+     * which is what grants access to the private scaffold repository.
      */
-    protected function removeCredentials()
+    protected function fetchRepository(): bool
     {
-        File::delete(base_path('.redot/credentials.json'));
-    }
-
-    /**
-     * Check if the credentials are valid.
-     */
-    protected function hasCredentials(): bool
-    {
-        return ! empty($this->token) && ! empty($this->project);
-    }
-
-    /**
-     * Create an HTTP client that verifies TLS certificates. Falls back to a
-     * bundled CA list when PHP has none configured (common on Windows).
-     */
-    protected function createBaseHttpClient(): PendingRequest
-    {
-        return Http::withOptions(['verify' => CaBundle::getSystemCaRootBundlePath()])
-            ->timeout(0)
-            ->connectTimeout(0);
-    }
-
-    /**
-     * Create a ready HTTP Client for the Redot API.
-     */
-    protected function createHttpClient(): PendingRequest
-    {
-        $client = $this->createBaseHttpClient();
-
-        if ($this->hasCredentials()) {
-            $client->withToken($this->token);
+        if (! File::isDirectory($this->repositoryPath())) {
+            File::ensureDirectoryExists($this->repositoryPath());
+            $this->git(['init', '--bare', '--quiet']);
         }
 
-        return $client;
+        $result = $this->git([
+            'fetch', '--quiet', '--prune', '--no-tags',
+            'https://github.com/' . static::$repository . '.git',
+            '+refs/heads/*:refs/heads/*',
+        ]);
+
+        if ($result->failed()) {
+            error('Could not fetch ' . static::$repository . '. Make sure your git credentials can access it.');
+            $this->line(trim($result->errorOutput()));
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Resolve a branch name or a (possibly abbreviated) commit hash to a full
+     * commit hash in the fetched repository.
+     */
+    protected function resolveCommit(string $ref): ?string
+    {
+        $result = $this->git(['rev-parse', '--verify', '--quiet', $ref . '^{commit}']);
+
+        return $result->successful() ? trim($result->output()) : null;
+    }
+
+    /**
+     * Run a git command against the repository cache, never prompting for
+     * credentials so a missing login fails instead of hanging.
+     *
+     * @param  array<int,string>  $arguments
+     */
+    protected function git(array $arguments): ProcessResult
+    {
+        return Process::path($this->repositoryPath())
+            ->env(['GIT_TERMINAL_PROMPT' => '0'])
+            ->forever()
+            ->run(['git', ...$arguments]);
+    }
+
+    /**
+     * The path of the local bare repository cache.
+     */
+    protected function repositoryPath(): string
+    {
+        return $this->basePath . '/cache/repository.git';
     }
 
     /**
@@ -183,22 +157,19 @@ abstract class BaseCommand extends Command
     }
 
     /**
-     * Unarchive the zip file. The downloaded zip contains a single top-level
-     * directory; symlink that directory to the requested destination so callers
-     * can address files via $destination/$relative regardless of the archive's
-     * inner folder name.
+     * Extract the scaffold files at a commit into the destination. git archive
+     * honors the scaffold's export-ignore attributes.
      */
-    protected function unarchive(string $path, string $destination): void
+    protected function extractCommit(string $commit, string $destination): void
     {
-        $tmpPath = sprintf('%s/tmp/tmp-%s', $this->basePath, uniqid());
+        $zipPath = $destination . '.zip';
+
+        $this->git(['archive', '--format=zip', '-o', $zipPath, $commit])->throw();
 
         $zip = new ZipArchive;
-        $zip->open($path);
-        $zip->extractTo($tmpPath);
+        $zip->open($zipPath);
+        $zip->extractTo($destination);
         $zip->close();
-
-        $directories = File::directories($tmpPath);
-        File::link($directories[0], $destination);
     }
 
     /**

@@ -111,36 +111,39 @@ class UpdateCommand extends BaseCommand
             return 1;
         }
 
-        $diff = $this->fetchDiff($this->option('commit'));
+        if ($this->version === null) {
+            error('This project has no recorded scaffold version. Run `php artisan redot:bump --commit=<hash>` first.');
 
-        if ($diff === null) {
             return 1;
         }
 
-        if (($diff['status'] ?? null) === 'identical') {
+        if (! spin(fn () => $this->fetchRepository(), 'Fetching ' . static::$repository . '...')) {
+            return 1;
+        }
+
+        $base = $this->resolveCommit($this->version['commit']);
+        $target = $this->option('commit') ?? $this->version['branch'];
+        $commit = $this->resolveCommit($target);
+
+        if ($base === null || $commit === null) {
+            error(sprintf('The commit %s could not be found.', $base === null ? $this->version['commit'] : $target));
+
+            return 1;
+        }
+
+        if ($base === $commit) {
             info('Dashboard is already up to date.');
 
             return 0;
         }
 
+        $this->commit = $commit;
+
         $this->clean();
         $this->initialisePaths();
 
-        $baseDownload = $this->fetchDownloadUrl();
-
-        if ($baseDownload === null) {
-            return 1;
-        }
-
-        $this->commit = $diff['commits'][array_key_last($diff['commits'])]['sha'];
-        $latestDownload = $this->fetchDownloadUrl($this->commit);
-
-        if ($latestDownload === null) {
-            return 1;
-        }
-
-        $this->prepareSnapshot($baseDownload, 'base', $this->basefilesPath);
-        $this->prepareSnapshot($latestDownload, 'latest', $this->theirsPath);
+        spin(fn () => $this->extractCommit($base, $this->basefilesPath), 'Extracting base snapshot...');
+        spin(fn () => $this->extractCommit($this->commit, $this->theirsPath), 'Extracting latest snapshot...');
 
         foreach ($this->snapshotChanges() as $file) {
             $this->mergeFile($file);
@@ -194,72 +197,9 @@ class UpdateCommand extends BaseCommand
     }
 
     /**
-     * Fetch a project download URL. Pass a commit (e.g. "HEAD") to target a
-     * specific revision; omit it to download the user's current commit.
-     */
-    protected function fetchDownloadUrl(?string $commit = null): ?string
-    {
-        $url = "$this->endpoint/projects/$this->project/download";
-
-        if ($commit !== null) {
-            $url .= '?' . http_build_query(['commit' => $commit]);
-        }
-
-        $response = $this->createHttpClient()->get($url);
-
-        if ($response->failed()) {
-            error($response->json('message'));
-
-            return null;
-        }
-
-        return $response->json('payload.download');
-    }
-
-    /**
-     * Fetch the diff payload, used to resolve the commit being applied.
-     *
-     * @return array<string,mixed>|null
-     */
-    protected function fetchDiff(?string $commit = null): ?array
-    {
-        $response = $this->createHttpClient()->get(
-            "$this->endpoint/projects/$this->project/diff",
-            $commit !== null ? ['commit' => $commit] : [],
-        );
-
-        if ($response->failed()) {
-            error($response->json('message'));
-
-            return null;
-        }
-
-        return $response->json('payload');
-    }
-
-    /**
-     * Download a snapshot zip and unarchive it to the given destination.
-     */
-    protected function prepareSnapshot(string $url, string $label, string $destination): void
-    {
-        $zipPath = $this->tmpPath . "/$label.zip";
-
-        spin(
-            fn () => $this->createBaseHttpClient()->sink($zipPath)->get($url),
-            "Downloading $label snapshot...",
-        );
-
-        spin(
-            fn () => $this->unarchive($zipPath, $destination),
-            "Unarchiving $label snapshot...",
-        );
-    }
-
-    /**
      * List the files that changed between the base and latest snapshots, in
-     * the shape of GitHub compare entries. The snapshots are compared directly
-     * because the GitHub compare API lists at most 300 files. A removed file
-     * that reappears elsewhere with the same name and content is a rename.
+     * the shape of GitHub compare entries. A removed file that reappears
+     * elsewhere with the same name and content is a rename.
      *
      * @return array<int,array<string,string>>
      */
@@ -620,8 +560,7 @@ class UpdateCommand extends BaseCommand
             return;
         }
 
-        warning('Re-run without --dry to apply the merge; conflict markers will be written into the files above,');
-        warning('or open https://redot.dev/projects/' . $this->project . '/diff to merge manually.');
+        warning('Re-run without --dry to apply the merge; conflict markers will be written into the files above.');
     }
 
     /**

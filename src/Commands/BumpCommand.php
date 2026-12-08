@@ -4,6 +4,7 @@ namespace Redot\Updater\Commands;
 
 use function Laravel\Prompts\error;
 use function Laravel\Prompts\info;
+use function Laravel\Prompts\spin;
 
 class BumpCommand extends BaseCommand
 {
@@ -27,43 +28,33 @@ class BumpCommand extends BaseCommand
      */
     public function handle(): int
     {
-        if (! $this->hasCredentials()) {
-            error('You are not logged in. Run `php artisan redot:login` first.');
-
-            return 1;
-        }
-
         if ($this->option('stable') && $this->option('beta')) {
             error('The --stable and --beta options cannot be used together.');
 
             return 1;
         }
 
-        $query = match (true) {
-            $this->option('commit') !== null => ['commit' => $this->option('commit')],
-            (bool) $this->option('beta') => ['beta' => true],
-            (bool) $this->option('stable') => ['stable' => true],
-            default => [],
+        $branch = match (true) {
+            (bool) $this->option('beta') => static::$betaBranch,
+            (bool) $this->option('stable') => static::$stableBranch,
+            default => $this->version['branch'] ?? static::$stableBranch,
         };
 
-        $response = $this->createHttpClient()->patch(
-            "$this->endpoint/projects/$this->project/bump",
-            $query,
-        );
+        if (! spin(fn () => $this->fetchRepository(), 'Fetching ' . static::$repository . '...')) {
+            return 1;
+        }
 
-        if ($response->failed()) {
-            error($response->json('message') ?? 'Failed to bump project version.');
+        $commit = $this->resolveCommit($this->option('commit') ?? $branch);
+
+        if ($commit === null) {
+            error('The requested commit could not be found.');
 
             return 1;
         }
 
-        $head = $response->json('payload');
+        $this->saveVersion($branch, $commit);
 
-        info(sprintf(
-            'Project bumped to %s (%s).',
-            $head['commit'] ?? 'unknown',
-            $head['branch'] ?? 'unknown',
-        ));
+        info("Project bumped to $commit ($branch).");
 
         return 0;
     }
